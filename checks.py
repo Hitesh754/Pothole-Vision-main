@@ -21,7 +21,7 @@ import exifread
 import imagehash
 import numpy as np
 
-# Keywords used to flag AI-generated images
+# Keywords used to flag AI-generated images (case-insensitive substring match)
 AI_KEYWORDS = [
     "stable diffusion",
     "midjourney",
@@ -29,6 +29,13 @@ AI_KEYWORDS = [
     "firefly",
     "comfyui",
     "automatic1111",
+    "trainedalgorithmicmedia",  # IPTC/C2PA standard URI for AI-generated media
+    "chatgpt",
+    "gpt-image",
+    "openai",
+    "imagen",
+    "synthid",
+    "ideogram",
 ]
 
 # Common AI generator output resolutions (width x height)
@@ -480,14 +487,17 @@ def check_noise_consistency(
     if h < 64 or w < 64:
         return (True, 20, "Image too small for noise grid analysis; assumed consistent.")
 
-    block_h = h // grid_size
-    block_w = w // grid_size
+    # Use a 4x4 grid on small images (< 300px) so blocks stay large enough
+    # that single edges don't artificially spike block-level variance
+    effective_grid = 4 if min(h, w) < 300 else grid_size
+    block_h = h // effective_grid
+    block_w = w // effective_grid
 
     # Simple Laplacian-like high-pass kernel convolution via numpy
     # This extracts noise/texture by subtracting a local average
     block_noises = []
-    for row in range(grid_size):
-        for col in range(grid_size):
+    for row in range(effective_grid):
+        for col in range(effective_grid):
             y_start = row * block_h
             x_start = col * block_w
             block = gray[y_start : y_start + block_h, x_start : x_start + block_w]
@@ -558,6 +568,16 @@ def check_jpeg_quality_consistency(
     Returns:
         (passed: bool, points: int, reason: str)
     """
+    # Lossless PNGs have no prior JPEG quantization table to analyze;
+    # re-saving a PNG at Q50-Q95 always yields a smooth curve, so do not award
+    # full JPEG single-compression points.
+    if image_bytes.startswith(b"\x89PNG"):
+        return (
+            None,
+            5,
+            "Lossless PNG format — JPEG compression history is not available (inconclusive).",
+        )
+
     orig_rgb = pil_img.convert("RGB")
     orig_arr = np.array(orig_rgb, dtype=np.float64)
 
@@ -663,18 +683,14 @@ def check_image_dimensions(
             f"Real camera photos rarely have these exact dimensions.",
         )
 
-    # Check 2: Both dimensions are multiples of 64 AND within AI-typical range
-    # (AI generators work in 64-pixel blocks; cameras don't produce such neat numbers)
+    # Check 2: Both dimensions are exact multiples of 64 (AI latent-grid signature)
     both_mult_64 = (w % 64 == 0) and (h % 64 == 0)
-    in_ai_range = (256 <= w <= 2048) and (256 <= h <= 2048)
-
-    if both_mult_64 and in_ai_range and w == h:
-        # Perfect square with both sides multiple of 64 in AI range
+    if both_mult_64 and min(w, h) >= 512:
         return (
             False,
             0,
-            f"Image dimensions ({w} × {h}) are a perfect square with both sides "
-            f"as multiples of 64 — a strong AI generator signature.",
+            f"Image dimensions ({w} × {h}) have both sides as exact multiples of 64 — "
+            f"a common AI generator grid signature.",
         )
 
     # Check 3: Very common real-camera resolutions or reasonable aspect ratios

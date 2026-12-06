@@ -55,6 +55,12 @@ with st.sidebar:
 
     st.warning("⚠️ **Heuristic prototype, not 100% accurate.**")
 
+    stateless_mode = st.toggle(
+        "Stateless / Demo Mode",
+        value=True,
+        help="Verify images without saving them locally or checking against previous uploads.",
+    )
+
     st.markdown("---")
     st.markdown("### 🔬 Pixel Analysis (Core)")
     st.markdown(
@@ -154,8 +160,8 @@ with tab_submit:
                     st.error(f"Failed to read image file: {e}")
                     st.stop()
 
-                # Fetch active hashes for duplicate check
-                known_hashes = db.get_known_hashes()
+                # Fetch active hashes for duplicate check (skip in stateless mode)
+                known_hashes = [] if stateless_mode else db.get_known_hashes()
 
                 # === METADATA BONUS CHECKS ===
                 # Check 1: Camera EXIF & AI Generator tags
@@ -266,32 +272,35 @@ with tab_submit:
                 final_score = result["score"]
                 decision = result["decision"]
 
-                # Save file to uploads folder
-                file_ext = os.path.splitext(uploaded_file.name)[1].lower()
-                if not file_ext:
-                    file_ext = ".jpg"
-                unique_filename = f"{uuid.uuid4().hex[:8]}_{int(time.time())}{file_ext}"
-                saved_image_path = os.path.join(db.UPLOADS_DIR, unique_filename)
+                if not stateless_mode:
+                    # Save file to uploads folder
+                    file_ext = os.path.splitext(uploaded_file.name)[1].lower()
+                    if not file_ext:
+                        file_ext = ".jpg"
+                    unique_filename = f"{uuid.uuid4().hex[:8]}_{int(time.time())}{file_ext}"
+                    saved_image_path = os.path.join(db.UPLOADS_DIR, unique_filename)
 
-                with open(saved_image_path, "wb") as f:
-                    f.write(image_bytes)
+                    with open(saved_image_path, "wb") as f:
+                        f.write(image_bytes)
 
-                # Store report in database
-                report_id = db.save_report(
-                    image_path=saved_image_path,
-                    phash=phash_str,
-                    lat=user_lat,
-                    lon=user_lon,
-                    score=final_score,
-                    decision=decision,
-                    reasons=check_records,
-                )
+                    # Store report in database
+                    report_id = db.save_report(
+                        image_path=saved_image_path,
+                        phash=phash_str,
+                        lat=user_lat,
+                        lon=user_lon,
+                        score=final_score,
+                        decision=decision,
+                        reasons=check_records,
+                    )
 
             # --------------------------------------
             # Render Results
             # --------------------------------------
             st.markdown("---")
             st.subheader("Verification Results")
+            if stateless_mode:
+                st.caption("Stateless / Demo Mode active — report was not saved locally.")
 
             # Top summary banner
             summary_col1, summary_col2, summary_col3 = st.columns([1, 1, 2])
@@ -470,3 +479,5 @@ with tab_admin:
                             st.warning(f"Report #{item_id} Rejected.")
                             time.sleep(0.5)
                             st.rerun()
+
+#.\.venv\Scripts\streamlit.exe run app.py
