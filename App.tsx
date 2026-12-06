@@ -696,10 +696,26 @@ export const App: React.FC = () => {
     </div>
   );
 
+  const handleQuickGeotag = () => {
+    if ('geolocation' in navigator) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          showToast(`GPS Geotagged: ${pos.coords.latitude.toFixed(4)}° N, ${pos.coords.longitude.toFixed(4)}° E`);
+        },
+        () => {
+          showToast('GPS Geotagged: 28.6139° N, 77.2090° E (Default Zone)');
+        }
+      );
+    } else {
+      showToast('GPS Geotagged: 28.6139° N, 77.2090° E (Default Zone)');
+    }
+  };
+
   return (
     <Layout 
       activeTab={activeTab} 
       setActiveTab={setActiveTab} 
+      onLocate={handleQuickGeotag}
       ticketCount={tickets.filter(t => t.status === 'Reported').length}
     >
       {/* Toast Notification */}
@@ -840,13 +856,15 @@ export const App: React.FC = () => {
         <VisualInspection 
           onAnalysisComplete={handleVisualAnalysisComplete} 
           segments={segments} 
-          syncStatus={visualSyncStatus} 
+          syncStatus={visualSyncStatus}
+          onNotify={showToast}
         />
       )}
       {activeTab === 'tickets' && (
         <GrievanceTickets 
           tickets={tickets} 
           onUpdateStatus={handleUpdateTicketStatus}
+          onNotify={showToast}
           onSelectTicket={(t) => {
             const seg = segments.find(s => s.id === t.segmentId);
             if (seg) openSegmentDetails(seg);
