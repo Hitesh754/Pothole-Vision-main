@@ -16,23 +16,47 @@ import {
   Download,
   Filter,
   Lightbulb,
-  ShieldCheck
+  ShieldCheck,
+  Search
 } from 'lucide-react';
+import { downloadComplaintPdf } from '../services/pdfService';
 
 interface GrievanceTicketsProps {
   tickets: GrievanceTicket[];
   onUpdateStatus: (ticketId: string, status: 'Reported' | 'In Review' | 'Scheduled' | 'Repaired') => void;
   onSelectTicket?: (ticket: GrievanceTicket) => void;
+  onNotify?: (msg: string) => void;
 }
 
 export const GrievanceTickets: React.FC<GrievanceTicketsProps> = ({ 
   tickets, 
   onUpdateStatus,
-  onSelectTicket 
+  onSelectTicket,
+  onNotify
 }) => {
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('All');
+  const [selectedStatusFilter, setSelectedStatusFilter] = useState<string>('All');
+  const [searchQuery, setSearchQuery] = useState<string>('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [downloadedId, setDownloadedId] = useState<string | null>(null);
   const [viewDossierTicket, setViewDossierTicket] = useState<GrievanceTicket | null>(null);
+
+  const handleDownloadPdf = (ticket: GrievanceTicket, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const filename = downloadComplaintPdf(ticket);
+    setDownloadedId(ticket.ticketId);
+    onNotify?.(`Complaint copy downloaded (${filename})`);
+    setTimeout(() => setDownloadedId(null), 2500);
+  };
+
+  const getSlaStatus = (ticket: GrievanceTicket) => {
+    if (ticket.status === 'Repaired' || !ticket.slaDays) return null;
+    const createdMs = new Date(ticket.createdAt).getTime();
+    const elapsedDays = Math.floor((Date.now() - createdMs) / (1000 * 60 * 60 * 24));
+    const remaining = ticket.slaDays - elapsedDays;
+    if (remaining < 0) return { label: `Overdue ${Math.abs(remaining)}d`, overdue: true };
+    return { label: `${remaining}d left`, overdue: false };
+  };
 
   const copyDossier = (ticket: GrievanceTicket, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -75,9 +99,45 @@ Severity: ${ticket.severityScore}/100`;
     return 'bg-purple-950/80 text-purple-300 border-purple-500/40';
   };
 
-  const filteredTickets = selectedCategoryFilter === 'All'
-    ? tickets
-    : tickets.filter(t => (t.issueCategory || 'Pothole & Crater') === selectedCategoryFilter);
+  const filteredTickets = tickets.filter((t) => {
+    const matchesCategory =
+      selectedCategoryFilter === 'All' || (t.issueCategory || 'Pothole & Crater') === selectedCategoryFilter;
+    const matchesStatus =
+      selectedStatusFilter === 'All' || t.status === selectedStatusFilter;
+    const q = searchQuery.trim().toLowerCase();
+    const matchesQuery =
+      !q ||
+      (t.govtRegistrationId || t.ticketId).toLowerCase().includes(q) ||
+      t.roadName.toLowerCase().includes(q) ||
+      t.district.toLowerCase().includes(q) ||
+      (t.nodalAuthority || '').toLowerCase().includes(q);
+    return matchesCategory && matchesStatus && matchesQuery;
+  });
+
+  const handleExportCsv = () => {
+    const headers = ['Govt Registration ID', 'Ticket ID', 'Portal', 'Status', 'Category', 'Road Name', 'District', 'Severity', 'SLA Days', 'Created At'];
+    const rows = filteredTickets.map((t) => [
+      t.govtRegistrationId || t.ticketId,
+      t.ticketId,
+      t.govtPortal,
+      t.status,
+      t.issueCategory,
+      `"${t.roadName.replace(/"/g, '""')}"`,
+      `"${t.district.replace(/"/g, '""')}"`,
+      String(t.severityScore),
+      String(t.slaDays || 15),
+      t.createdAt
+    ]);
+    const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Grievance_Complaints_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onNotify?.(`Exported ${filteredTickets.length} complaint records to CSV.`);
+  };
 
   if (tickets.length === 0) {
     return (
@@ -114,47 +174,91 @@ Severity: ${ticket.severityScore}/100`;
           </p>
         </div>
 
-        {/* Quick Stats Pill */}
-        <div className="flex items-center gap-3 bg-[#06140e] px-4 py-2.5 rounded-xl border border-emerald-900/40 text-xs font-mono">
-          <div className="text-center px-2 border-r border-emerald-900/40">
-            <span className="block text-amber-400 font-bold text-sm">
-              {tickets.filter(t => t.status === 'Reported').length}
-            </span>
-            <span className="text-slate-400 text-[10px]">Registered</span>
+        {/* Quick Stats Pill + CSV Export */}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-3 bg-[#06140e] px-4 py-2.5 rounded-xl border border-emerald-900/40 text-xs font-mono">
+            <div className="text-center px-2 border-r border-emerald-900/40">
+              <span className="block text-amber-400 font-bold text-sm">
+                {tickets.filter(t => t.status === 'Reported').length}
+              </span>
+              <span className="text-slate-400 text-[10px]">Registered</span>
+            </div>
+            <div className="text-center px-2 border-r border-emerald-900/40">
+              <span className="block text-blue-400 font-bold text-sm">
+                {tickets.filter(t => t.status === 'In Review' || t.status === 'Scheduled').length}
+              </span>
+              <span className="text-slate-400 text-[10px]">Under Action</span>
+            </div>
+            <div className="text-center px-2">
+              <span className="block text-emerald-400 font-bold text-sm">
+                {tickets.filter(t => t.status === 'Repaired').length}
+              </span>
+              <span className="text-slate-400 text-[10px]">Rectified</span>
+            </div>
           </div>
-          <div className="text-center px-2 border-r border-emerald-900/40">
-            <span className="block text-blue-400 font-bold text-sm">
-              {tickets.filter(t => t.status === 'In Review' || t.status === 'Scheduled').length}
-            </span>
-            <span className="text-slate-400 text-[10px]">Under Action</span>
-          </div>
-          <div className="text-center px-2">
-            <span className="block text-emerald-400 font-bold text-sm">
-              {tickets.filter(t => t.status === 'Repaired').length}
-            </span>
-            <span className="text-slate-400 text-[10px]">Rectified</span>
-          </div>
+
+          <button
+            onClick={handleExportCsv}
+            disabled={filteredTickets.length === 0}
+            className="px-3.5 py-2.5 rounded-xl bg-emerald-950/80 hover:bg-emerald-900/80 text-emerald-300 hover:text-white border border-emerald-500/40 text-xs font-mono font-bold flex items-center gap-1.5 transition-all disabled:opacity-40"
+            title="Export filtered complaints as CSV"
+          >
+            <Download size={14} />
+            <span>Export CSV</span>
+          </button>
         </div>
       </div>
 
-      {/* Category Filter Pills */}
-      <div className="flex flex-wrap items-center gap-2 bg-[#06140e] p-3 rounded-xl border border-emerald-900/40">
-        <span className="text-xs font-mono text-slate-400 mr-2 flex items-center gap-1">
-          <Filter size={13} className="text-emerald-400" /> Filter by Hazard:
-        </span>
-        {['All', 'Pothole & Crater', 'Broken Street Light', 'Open Manhole', 'Road Fissure & Crack'].map((cat) => (
-          <button
-            key={cat}
-            onClick={() => setSelectedCategoryFilter(cat)}
-            className={`px-3 py-1 rounded-lg text-xs font-mono transition-all ${
-              selectedCategoryFilter === cat
-                ? 'bg-emerald-600 text-white font-bold'
-                : 'bg-emerald-950/40 text-slate-400 hover:text-white border border-emerald-900/30'
-            }`}
-          >
-            {cat}
-          </button>
-        ))}
+      {/* Category, Status & Search Filter Bar */}
+      <div className="bg-[#06140e] p-3.5 rounded-xl border border-emerald-900/40 space-y-3">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-mono text-slate-400 mr-1 flex items-center gap-1">
+              <Filter size={13} className="text-emerald-400" /> Hazard:
+            </span>
+            {['All', 'Pothole & Crater', 'Broken Street Light', 'Open Manhole', 'Road Fissure & Crack'].map((cat) => (
+              <button
+                key={cat}
+                onClick={() => setSelectedCategoryFilter(cat)}
+                className={`px-3 py-1 rounded-lg text-xs font-mono transition-all ${
+                  selectedCategoryFilter === cat
+                    ? 'bg-emerald-600 text-white font-bold'
+                    : 'bg-emerald-950/40 text-slate-400 hover:text-white border border-emerald-900/30'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative min-w-[230px]">
+            <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search ID, road, zone..."
+              className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#0a1f17] border border-emerald-900/50 text-xs font-mono text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-emerald-900/30">
+          <span className="text-xs font-mono text-slate-400 mr-1">Status:</span>
+          {['All', 'Reported', 'In Review', 'Scheduled', 'Repaired'].map((st) => (
+            <button
+              key={st}
+              onClick={() => setSelectedStatusFilter(st)}
+              className={`px-2.5 py-0.5 rounded-md text-[11px] font-mono transition-all ${
+                selectedStatusFilter === st
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold'
+                  : 'bg-emerald-950/30 text-slate-400 hover:text-white border border-emerald-900/20'
+              }`}
+            >
+              {st}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Ticket Cards Grid */}
@@ -193,12 +297,15 @@ Severity: ${ticket.severityScore}/100`;
                       <Calendar size={13} className="text-slate-400" />
                       {new Date(ticket.createdAt).toLocaleDateString()}
                     </span>
-                    {ticket.slaDays && (
-                      <span className="flex items-center gap-1 font-mono text-[11px] text-amber-400">
-                        <Clock size={12} />
-                        SLA: {ticket.slaDays} Days
-                      </span>
-                    )}
+                    {ticket.slaDays && (() => {
+                      const sla = getSlaStatus(ticket);
+                      return (
+                        <span className={`flex items-center gap-1 font-mono text-[11px] ${sla?.overdue ? 'text-rose-400 font-bold' : 'text-amber-400'}`}>
+                          <Clock size={12} />
+                          SLA: {ticket.slaDays} Days {sla ? `(${sla.label})` : ''}
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -274,17 +381,26 @@ Severity: ${ticket.severityScore}/100`;
                 </div>
               )}
 
-              {/* Official Action Bar (Track on Govt Portal & Copy Dossier) */}
-              <div className="flex items-center gap-2 pt-1">
+              {/* Official Action Bar (Track on Govt Portal, Download PDF & Copy Dossier) */}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <a
                   href={ticket.officialPortalUrl || 'https://pgportal.gov.in'}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex-1 py-2 px-3 rounded-xl bg-emerald-950/80 hover:bg-emerald-900/80 text-emerald-300 hover:text-white border border-emerald-500/40 text-xs font-mono font-medium flex items-center justify-center gap-1.5 transition-colors"
+                  className="flex-1 min-w-[140px] py-2 px-3 rounded-xl bg-emerald-950/80 hover:bg-emerald-900/80 text-emerald-300 hover:text-white border border-emerald-500/40 text-xs font-mono font-medium flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <ExternalLink size={13} />
                   <span>Open Official Govt Portal</span>
                 </a>
+
+                <button
+                  onClick={(e) => handleDownloadPdf(ticket, e)}
+                  className="py-2 px-3 rounded-xl bg-amber-600/90 hover:bg-amber-500 text-white border border-amber-400/40 text-xs font-mono font-bold flex items-center justify-center gap-1.5 transition-colors"
+                  title="Download Complaint Copy PDF"
+                >
+                  <Download size={13} />
+                  <span>{downloadedId === ticket.ticketId ? 'Downloaded!' : 'PDF'}</span>
+                </button>
 
                 <button
                   onClick={(e) => copyDossier(ticket, e)}
@@ -362,16 +478,23 @@ Severity Score: ${viewDossierTicket.severityScore}/100
 Statutory Provision: Motor Vehicles Act 1988 (Section 198A) & MoHUA Citizen Charter.`}
               </pre>
 
-              <div className="flex items-center gap-3 pt-2">
+              <div className="flex flex-wrap items-center gap-3 pt-2">
                 <a
                   href={viewDossierTicket.officialPortalUrl || 'https://pgportal.gov.in'}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex-1 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-center flex items-center justify-center gap-2 shadow-lg transition-all"
+                  className="flex-1 min-w-[150px] py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-center flex items-center justify-center gap-2 shadow-lg transition-all"
                 >
                   <ExternalLink size={15} />
                   <span>Open {viewDossierTicket.govtPortal?.split(' ')[0] || 'CPGRAMS'} Portal</span>
                 </a>
+                <button
+                  onClick={(e) => handleDownloadPdf(viewDossierTicket, e)}
+                  className="px-4 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white border border-amber-400/40 font-bold transition-all flex items-center gap-1.5 shadow-lg"
+                >
+                  <Download size={15} />
+                  <span>{downloadedId === viewDossierTicket.ticketId ? 'Downloaded!' : 'Download PDF'}</span>
+                </button>
                 <button
                   onClick={(e) => copyDossier(viewDossierTicket, e)}
                   className="px-4 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 transition-all flex items-center gap-1.5"

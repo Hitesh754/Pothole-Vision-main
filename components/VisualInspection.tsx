@@ -22,21 +22,25 @@ import {
   Copy,
   Building2,
   Clock,
-  Filter
+  Filter,
+  Download
 } from 'lucide-react';
 import { analyzeImageLocally, simulateVisionAnalysis, generateGovtTicketMetadata } from '../services/mlService';
+import { downloadComplaintPdf } from '../services/pdfService';
 import { VisualAnalysis, RoadSegment, CivicIssueType, GrievanceTicket } from '../types';
 
 interface VisualInspectionProps {
   onAnalysisComplete: (data: VisualAnalysis, image: string, segmentId: string, govtTicket?: Partial<GrievanceTicket>) => void;
   segments: RoadSegment[];
   syncStatus?: 'idle' | 'syncing' | 'success' | 'error';
+  onNotify?: (msg: string) => void;
 }
 
 export const VisualInspection: React.FC<VisualInspectionProps> = ({ 
   onAnalysisComplete, 
   segments, 
-  syncStatus = 'idle' 
+  syncStatus = 'idle',
+  onNotify
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<CivicIssueType>('Pothole & Crater');
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
@@ -49,6 +53,7 @@ export const VisualInspection: React.FC<VisualInspectionProps> = ({
   const [modelSource, setModelSource] = useState<string | null>(null);
   const [ticketCreated, setTicketCreated] = useState<any | null>(null);
   const [isCopied, setIsCopied] = useState(false);
+  const [isPdfDownloaded, setIsPdfDownloaded] = useState(false);
 
   const [gpsCoords, setGpsCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [isLocating, setIsLocating] = useState(false);
@@ -56,6 +61,7 @@ export const VisualInspection: React.FC<VisualInspectionProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const uploadedVideoRef = useRef<HTMLVideoElement>(null);
   const [isCameraOpen, setIsCameraOpen] = useState(false);
 
   // Auto-fetch GPS
@@ -64,15 +70,21 @@ export const VisualInspection: React.FC<VisualInspectionProps> = ({
       setIsLocating(true);
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          setGpsCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+          const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+          setGpsCoords(coords);
           setIsLocating(false);
+          onNotify?.(`GPS Locked: ${coords.lat.toFixed(4)}° N, ${coords.lng.toFixed(4)}° E`);
         },
         (err) => {
           console.warn('Geolocation denied, using default coordinates', err);
           setGpsCoords({ lat: 28.6139, lng: 77.2090 }); // New Delhi default
           setIsLocating(false);
+          onNotify?.('GPS Locked: 28.6139° N, 77.2090° E (Default Zone)');
         }
       );
+    } else {
+      setGpsCoords({ lat: 28.6139, lng: 77.2090 });
+      onNotify?.('GPS Locked: 28.6139° N, 77.2090° E (Default Zone)');
     }
   };
 
@@ -188,6 +200,7 @@ export const VisualInspection: React.FC<VisualInspectionProps> = ({
 
   // Helper to generate instant synthetic test road image with civic issues
   const loadPresetTest = (type: 'crater' | 'light' | 'manhole' | 'crack' | 'severe') => {
+    setTicketCreated(null);
     const canvas = document.createElement('canvas');
     canvas.width = 640;
     canvas.height = 480;
@@ -384,7 +397,45 @@ export const VisualInspection: React.FC<VisualInspectionProps> = ({
       };
 
       onAnalysisComplete(result, base64Image, targetId, ticketPayload);
-      setTicketCreated(govtData);
+      setTicketCreated({
+        ...govtData,
+        issueCategory: selectedCategory,
+        roadName: targetSegment?.name || 'MG Road Expressway',
+        district: targetSegment?.district || 'Zone 1 (North)',
+        severityScore: result.severityScore,
+        potholeCount: result.potholeCount,
+        damageTypes: result.damageType || ['Pothole'],
+        imageUrl: result.imageUrl || base64Image,
+        environmentalImpact: result.environmentalImpact,
+        gpsCoordinates: { lat, lng },
+        createdAt: new Date().toISOString(),
+        status: 'Reported'
+      });
+    }
+  };
+
+  const handleDownloadComplaintPdf = () => {
+    if (!ticketCreated) return;
+    const filename = downloadComplaintPdf(ticketCreated);
+    setIsPdfDownloaded(true);
+    onNotify?.(`Complaint copy downloaded (${filename})`);
+    setTimeout(() => setIsPdfDownloaded(false), 2500);
+  };
+
+  const captureUploadedVideoFrame = () => {
+    const vid = uploadedVideoRef.current;
+    if (!vid) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = vid.videoWidth || 640;
+    canvas.height = vid.videoHeight || 480;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+      const b64 = canvas.toDataURL('image/jpeg', 0.9);
+      setBase64Image(b64);
+      setMediaUrl(b64);
+      setMediaType('image');
+      processImage(b64.split(',')[1]);
     }
   };
 
@@ -662,6 +713,22 @@ export const VisualInspection: React.FC<VisualInspectionProps> = ({
                       Segmenting Surface Damage...
                     </span>
                   </div>
+                ) : mediaType === 'video' ? (
+                  <div className="w-full h-full flex flex-col items-center justify-center relative">
+                    <video
+                      ref={uploadedVideoRef}
+                      src={mediaUrl}
+                      controls
+                      className="w-full h-full object-contain"
+                    />
+                    <button
+                      onClick={captureUploadedVideoFrame}
+                      className="absolute bottom-4 right-4 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-xs font-bold shadow-lg border border-emerald-400/50 flex items-center gap-1.5"
+                    >
+                      <Camera size={14} />
+                      <span>Capture Frame & Scan</span>
+                    </button>
+                  </div>
                 ) : (
                   <img 
                     src={mediaUrl} 
@@ -857,17 +924,26 @@ export const VisualInspection: React.FC<VisualInspectionProps> = ({
                     </div>
                   </div>
 
-                  {/* Actions: Track & Copy */}
-                  <div className="flex items-center gap-2 pt-1">
+                  {/* Actions: Track, Download PDF & Copy */}
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     <a
                       href={ticketCreated.officialPortalUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-xs font-bold text-center flex items-center justify-center gap-1.5 shadow-md transition-all"
+                      className="flex-1 min-w-[140px] py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-xs font-bold text-center flex items-center justify-center gap-1.5 shadow-md transition-all"
                     >
                       <ExternalLink size={13} />
                       <span>Track on Govt Portal</span>
                     </a>
+
+                    <button
+                      onClick={handleDownloadComplaintPdf}
+                      className="py-2.5 px-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white border border-amber-400/40 font-mono text-xs font-bold flex items-center justify-center gap-1.5 shadow-md transition-all"
+                      title="Download Official Complaint Copy PDF"
+                    >
+                      <Download size={13} />
+                      <span>{isPdfDownloaded ? 'Downloaded!' : 'Download PDF'}</span>
+                    </button>
 
                     <button
                       onClick={copyDossierToClipboard}
